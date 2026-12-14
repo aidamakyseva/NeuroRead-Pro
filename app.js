@@ -121,7 +121,6 @@ const authManager = {
       try {
         const parsed = JSON.parse(savedSession);
         if (parsed && parsed.email) {
-          // Егер тіркелген қолданушы болса, базадан соңғы дерегін аламыз
           const users = this.getUsers();
           const fresh = users.find(u => u.email.toLowerCase() === parsed.email.toLowerCase()) || parsed;
           this.setActiveUser(fresh, false);
@@ -131,7 +130,6 @@ const authManager = {
         localStorage.removeItem(this.SESSION_KEY);
       }
     }
-    // Активті сессия жоқ болса — кіру терезесін ашамыз
     document.getElementById('authModal').classList.remove('hidden');
   },
 
@@ -289,11 +287,10 @@ const authManager = {
     const client = window.google.accounts.oauth2.initTokenClient({
       client_id: '450536619746-vl5henj93uftjbrp0crei8v12d7uiapu.apps.googleusercontent.com',
       scope: 'email profile openid',
-      prompt: 'select_account', // Әр басқан сайын басқа аккаунтты таңдауға немесе жаңасын қосуға мүмкіндік береді
+      prompt: 'select_account',
       callback: async (tokenResponse) => {
         if (tokenResponse && tokenResponse.access_token) {
           try {
-            // Google API арқылы таңдалған қолданушының профилін оқу
             const res = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
               headers: { Authorization: `Bearer ${tokenResponse.access_token}` }
             });
@@ -335,7 +332,6 @@ const authManager = {
       }
     });
 
-    // Ресми Google терезесін ашу
     client.requestAccessToken();
   },
 
@@ -379,7 +375,6 @@ const authManager = {
       if (newErs > (u.maxWpm || 0)) u.maxWpm = newErs;
     }
 
-    // Сақтау
     localStorage.setItem(this.SESSION_KEY, JSON.stringify(u));
     if (u.authType !== 'guest') {
       const users = this.getUsers();
@@ -468,6 +463,7 @@ const router = {
       }
     });
 
+    if (target === 'rsvp') requestAnimationFrame(() => rsvpEngine.renderCurrentFrame());
     if (target === 'schulte') schulteEngine.startNewGame();
     if (target === 'saccade') saccadeEngine.generatePyramid();
     if (target === 'analytics') analyticsManager.renderAll();
@@ -554,7 +550,7 @@ const IT_PRESETS = {
 };
 
 // ==========================================================================
-// MODULE 1: RSVP SPRITZ ENGINE
+// MODULE 1: RSVP SPRITZ ENGINE (AUTO-FIT + BALANCED ORP FOR 1–3 WORDS)
 // ==========================================================================
 const rsvpEngine = {
   words: [],
@@ -568,6 +564,12 @@ const rsvpEngine = {
 
   init() {
     this.loadSelectedPreset('algorithms');
+    window.addEventListener('resize', () => {
+      const sec = document.getElementById('module-rsvp');
+      if (sec && !sec.classList.contains('hidden')) {
+        this.renderCurrentFrame();
+      }
+    });
   },
 
   loadSelectedPreset(key) {
@@ -612,6 +614,86 @@ const rsvpEngine = {
     this.usePunctDelay = checked;
   },
 
+  getPivotIndex(chunk) {
+    const len = chunk.length;
+    if (len <= 1) return 0;
+
+    // 2–3 сөз режимінде немесе ORP өшірулі кезде мәтінді дәл ортасынан бөлеміз
+    if (this.chunkSize > 1 || !this.useORP) {
+      let mid = Math.floor(len / 2);
+      if (chunk.charAt(mid) === ' ') {
+        if (mid + 1 < len && chunk.charAt(mid + 1) !== ' ') mid += 1;
+        else if (mid - 1 >= 0 && chunk.charAt(mid - 1) !== ' ') mid -= 1;
+      }
+      return mid;
+    }
+
+    // 1 сөз режимі: классикалық ORP + өте ұзын сөздерде оң жаққа ауып кетпеуі үшін баланс
+    if (len <= 5) return 1;
+    if (len <= 9) return 2;
+    if (len <= 13) return 3;
+    return Math.min(len - 2, Math.floor(len * 0.38));
+  },
+
+  fitFrameFont(leftEl, centerEl, rightEl, leftLen, rightLen) {
+    const row = centerEl.parentElement;
+    if (!row) return;
+
+    const stage = row.parentElement || row;
+    const rawWidth = Math.min(
+      row.clientWidth || window.innerWidth,
+      stage.clientWidth || window.innerWidth
+    );
+    const isMobile = window.innerWidth < 640;
+    const stageWidth = Math.max(220, rawWidth - (isMobile ? 20 : 48));
+
+    const maxByChunk = this.chunkSize === 1
+      ? (isMobile ? 38 : 56)
+      : this.chunkSize === 2
+        ? (isMobile ? 28 : 42)
+        : (isMobile ? 22 : 34);
+
+    // Моноенді шрифттің ең ұзын бөлігін дисплейдің жарты еніне дәл сыйғызу
+    const maxSide = Math.max(leftLen, rightLen, 1);
+    const halfWidth = stageWidth / 2;
+    const charWidthRatio = 0.66;
+    const estimated = halfWidth / ((maxSide + 1.25) * charWidthRatio);
+    let finalPx = Math.max(12, Math.min(maxByChunk, Math.floor(estimated)));
+
+    const applySize = (px) => {
+      const val = `${px}px`;
+      row.style.fontSize = val;
+      leftEl.style.fontSize = val;
+      centerEl.style.fontSize = val;
+      rightEl.style.fontSize = val;
+    };
+
+    leftEl.style.minWidth = '0';
+    rightEl.style.minWidth = '0';
+    leftEl.style.whiteSpace = 'pre';
+    centerEl.style.whiteSpace = 'pre';
+    rightEl.style.whiteSpace = 'pre';
+
+    applySize(finalPx);
+
+    // Нақты DOM өлшемімен қайта тексеру: егер әлі де шетінен шығып тұрса, дәл пропорциямен кішірейту
+    const leftOverflow = leftEl.clientWidth > 0 && leftEl.scrollWidth > leftEl.clientWidth + 2
+      ? leftEl.clientWidth / leftEl.scrollWidth
+      : 1;
+    const rightOverflow = rightEl.clientWidth > 0 && rightEl.scrollWidth > rightEl.clientWidth + 2
+      ? rightEl.clientWidth / rightEl.scrollWidth
+      : 1;
+    const rowOverflow = row.clientWidth > 0 && row.scrollWidth > row.clientWidth + 2
+      ? row.clientWidth / row.scrollWidth
+      : 1;
+
+    const minRatio = Math.min(leftOverflow, rightOverflow, rowOverflow);
+    if (minRatio < 0.99) {
+      finalPx = Math.max(11, Math.floor(finalPx * minRatio * 0.94));
+      applySize(finalPx);
+    }
+  },
+
   renderCurrentFrame() {
     const leftEl = document.getElementById('spritzLeft');
     const centerEl = document.getElementById('spritzCenter');
@@ -626,13 +708,19 @@ const rsvpEngine = {
     }
 
     const chunk = this.words.slice(this.index, this.index + this.chunkSize).join(' ');
-    const pivot = chunk.length <= 1 ? 0 : chunk.length <= 5 ? 1 : chunk.length <= 9 ? 2 : 3;
+    const pivot = this.getPivotIndex(chunk);
 
-    leftEl.textContent = chunk.slice(0, pivot);
-    centerEl.textContent = chunk.charAt(pivot);
+    const leftText = chunk.slice(0, pivot);
+    const centerChar = chunk.charAt(pivot);
+    const rightText = chunk.slice(pivot + 1);
+
+    leftEl.textContent = leftText;
+    centerEl.textContent = centerChar;
     centerEl.style.color = this.useORP ? '#f43f5e' : '#f8fafc';
-    rightEl.textContent = chunk.slice(pivot + 1);
+    centerEl.style.textShadow = this.useORP ? '' : 'none';
+    rightEl.textContent = rightText;
 
+    this.fitFrameFont(leftEl, centerEl, rightEl, leftText.length, rightText.length);
     this.updateProgressUI();
   },
 
@@ -1093,7 +1181,7 @@ const DIAG_TOPICS = {
     ]
   }
 };
-// Қалған 2-5 деңгейлер де осы құрылыммен жұмыс істейді
+
 ['topic2', 'topic3', 'topic4', 'topic5'].forEach((k, idx) => {
   DIAG_TOPICS[k] = {
     ...DIAG_TOPICS.topic1,
@@ -1250,7 +1338,7 @@ const analyticsManager = {
     this.renderAll();
   },
 
-async fetchFromSupabase() {
+  async fetchFromSupabase() {
     await this.fetchFromSupabaseSilent();
     showToast('Деректер жаңартылды!');
   },
@@ -1390,13 +1478,13 @@ async fetchFromSupabase() {
     `).join('');
   },
 
-renderChart() {
+  renderChart() {
     const svg = document.getElementById('progressSvgChart');
     if (!svg) return;
 
     const u = appState.currentUser;
     const logs = this.getLogs();
-    
+
     let userErsLogs = logs
       .filter(l => u && l.user_email && l.user_email.toLowerCase() === u.email.toLowerCase() && (l.ers > 0 || l.wpm > 0))
       .map(l => ({ ers: l.ers || l.wpm, time: l.time || '' }))
@@ -1531,6 +1619,7 @@ window.addEventListener('keydown', e => {
     }
   }
 });
+
 // Басқа адамдар кіргенде немесе нәтиже тапсырғанда экранды әр 5 секунд сайын автоматты жаңартып отыру
 setInterval(() => {
   if (typeof analyticsManager !== 'undefined' && typeof analyticsManager.fetchFromSupabaseSilent === 'function') {
